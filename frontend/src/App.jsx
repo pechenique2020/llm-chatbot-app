@@ -66,11 +66,14 @@ function Icon({ name, size = 20 }) {
 
 function App() {
   const [mode, setMode] = useState("chat");
-  const [chatModel, setChatModel] = useState("gpt-6-luna");
-  const [langchainModel, setLangchainModel] = useState("gpt-6-luna");
+  const [chatModel, setChatModel] = useState("");
+  const [langchainModel, setLangchainModel] = useState("");
+  const [availableModels, setAvailableModels] = useState([]);
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsError, setModelsError] = useState("");
   const [chatTemperature, setChatTemperature] = useState(1);
   const [langchainTemperature, setLangchainTemperature] = useState(0.7);
-  const [maxTokens, setMaxTokens] = useState(500);
+  const [maxTokens, setMaxTokens] = useState(100000);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -86,6 +89,49 @@ function App() {
     mode === "chat" ? setChatTemperature : setLangchainTemperature;
 
   useEffect(() => {
+    let active = true;
+
+    async function loadModels() {
+      try {
+        const response = await fetch("/models");
+        if (!response.ok) {
+          throw new Error(`Could not load models (${response.status})`);
+        }
+
+        const body = await response.json();
+        if (!Array.isArray(body.models) || !body.models.every((item) => typeof item === "string")) {
+          throw new Error("The model list response is invalid");
+        }
+
+        if (active) {
+          setAvailableModels(body.models);
+          if (body.models.length > 0) {
+            setChatModel((current) => body.models.includes(current) ? current : body.models[0]);
+            setLangchainModel((current) => body.models.includes(current) ? current : body.models[0]);
+          } else {
+            setModelsError("The provider returned no available models.");
+          }
+        }
+      } catch (requestError) {
+        if (active) {
+          setModelsError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not load available models.",
+          );
+        }
+      } finally {
+        if (active) setModelsLoading(false);
+      }
+    }
+
+    loadModels();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     conversationRef.current?.scrollTo({
       top: conversationRef.current.scrollHeight,
       behavior: "smooth",
@@ -94,7 +140,7 @@ function App() {
 
   async function sendMessage(text = input) {
     const prompt = text.trim();
-    if (!prompt || isLoading) return;
+    if (!prompt || isLoading || modelsLoading || !model) return;
 
     setInput("");
     setError("");
@@ -250,7 +296,7 @@ function App() {
                     className="suggestion-card"
                     key={suggestion.title}
                     onClick={() => sendMessage(suggestion.prompt)}
-                    disabled={isLoading}
+                    disabled={isLoading || modelsLoading || !model}
                   >
                     <span className={`suggestion-icon ${suggestion.tone}`}>
                       {suggestion.icon}
@@ -320,7 +366,23 @@ function App() {
               </div>
               <label className="setting-field model-field">
                 <span>Model</span>
-                <input value={model} onChange={(event) => setModel(event.target.value)} />
+                <select
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                  disabled={modelsLoading || availableModels.length === 0}
+                >
+                  {modelsLoading ? (
+                    <option value="">Loading models...</option>
+                  ) : availableModels.length === 0 ? (
+                    <option value="">No models available</option>
+                  ) : (
+                    availableModels.map((availableModel) => (
+                      <option key={availableModel} value={availableModel}>
+                        {availableModel}
+                      </option>
+                    ))
+                  )}
+                </select>
               </label>
               <label className="setting-field">
                 <span>Temperature <b>{Number(temperature).toFixed(1)}</b></span>
@@ -402,7 +464,7 @@ function App() {
                     className="send-button"
                     type="submit"
                     aria-label="Send message"
-                    disabled={!input.trim() || isLoading}
+                    disabled={!input.trim() || isLoading || modelsLoading || !model}
                   >
                     <Icon name="send" size={17} />
                   </button>
@@ -413,6 +475,7 @@ function App() {
           <p className="disclaimer">
             Aster can make mistakes. Trust your judgment, especially with important things.
           </p>
+          {modelsError && <p className="model-load-error" role="alert">{modelsError}</p>}
         </footer>
       </main>
     </div>

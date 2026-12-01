@@ -11,15 +11,16 @@ HTTP request
 FastAPI HTTP adapter
     |
     v
-AskChatbot use case
-    |
-    v
-LLMGateway port
-    |
-    +---------------------+
-    |                     |
-    v                     v
-OpenAI adapter      LangChain adapter
+    +-------------------------+
+    |                         |
+    v                         v
+Chat use cases        ListAvailableModels
+    |                         |
+    v                         v
+LLMGateway port       ModelCatalog port
+    |                         |
+    v                         v
+LLM adapters            OpenAI adapter
 ```
 
 ## Layers
@@ -34,12 +35,12 @@ OpenAI adapter      LangChain adapter
 
 ### Ports
 
-`domain/ports/llm_gateway.py` defines the contract required by the application: accepting a `ChatRequest` and producing text.
+`domain/ports/llm_gateway.py` defines the contract required by the chat application: accepting a `ChatRequest` and producing text. `domain/ports/model_catalog.py` defines the model-listing contract.
 
 ### Adapters
 
-- `adapters/api/http_api.py` translates `/chat` and `/langchain` requests into domain requests and formats each endpoint's response.
-- `adapters/llm_client/openai_llm.py` implements the LLM port with `AsyncOpenAI`.
+- `adapters/api/http_api.py` translates `/chat` and `/langchain` requests into domain requests, serves `/models`, and formats each endpoint's response.
+- `adapters/llm_client/openai_llm.py` implements the LLM and model-catalog ports with `AsyncOpenAI`.
 - `adapters/llm_client/langchain_llm.py` implements the same port with LangChain's `ChatPromptTemplate` and `ChatOpenAI`.
 
 ## Dependency Direction
@@ -54,3 +55,5 @@ Outer adapters depend on ports and domain/application types. The domain and appl
 4. The selected LLM adapter generates a response through its provider client.
 5. The use case wraps the returned text in `ChatResponse`.
 6. FastAPI returns the response as plain text for `/chat` or as a question-and-answer JSON object for `/langchain`.
+
+The `/models` flow invokes `ListAvailableModels`, which uses the injected `ModelCatalog` port; the OpenAI adapter calls the provider's model-list API and returns sorted identifiers.

@@ -34,3 +34,17 @@ class OpenAILLMGateway:
         if content is None:
             raise RuntimeError("The LLM returned no text content")
         return content
+
+    async def list_models(self) -> list[str]:
+        if not self._api_key:
+            raise RuntimeError("LITELLM_API_KEY is not configured")
+        if not self._proxy_root:
+            raise RuntimeError("LITELLM_BASE_URL is not configured")
+
+        try:
+            async with AsyncOpenAI(api_key=self._api_key, base_url=self._proxy_root) as client:
+                models = await client.models.list()
+        except OpenAIError as error:
+            raise RuntimeError("The LLM provider request failed") from error
+
+        return sorted(model.id for model in models.data)

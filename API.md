@@ -10,6 +10,22 @@ Returns:
 {"status":"ok"}
 ```
 
+## Available Models
+
+`GET /models`
+
+Returns the model identifiers available from the configured LLM provider, sorted alphabetically.
+
+### Successful Response
+
+```json
+{
+  "models": ["gpt-4.1-mini", "gpt-4o-mini"]
+}
+```
+
+Missing provider configuration or a provider request failure returns HTTP `503 Service Unavailable`.
+
 ## Chat Completion
 
 `POST /chat`

@@ -8,6 +8,11 @@ from llm_chatbot_app.adapters.llm_client import LangChainLLMGateway, OpenAILLMGa
 from llm_chatbot_app.domain.model.chat import ChatRequest
 
 
+class FakeModelCatalog:
+    async def list_models(self) -> list[str]:
+        return ["gpt-4.1-mini", "gpt-4o-mini"]
+
+
 class FakeLLMGateway:
     def __init__(self) -> None:
         self.request: ChatRequest | None = None
@@ -19,7 +24,7 @@ class FakeLLMGateway:
 
 def test_chat_returns_plain_text_and_passes_parameters() -> None:
     gateway = FakeLLMGateway()
-    client = TestClient(create_app(gateway, gateway))
+    client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
 
     response = client.post(
         "/chat",
@@ -43,7 +48,7 @@ def test_chat_returns_plain_text_and_passes_parameters() -> None:
 
 def test_chat_rejects_invalid_temperature() -> None:
     gateway = FakeLLMGateway()
-    client = TestClient(create_app(gateway, gateway))
+    client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
 
     response = client.post("/chat", json={"prompt": "Hello", "temperature": 3})
 
@@ -52,7 +57,7 @@ def test_chat_rejects_invalid_temperature() -> None:
 
 def test_langchain_returns_question_and_answer_and_uses_requested_defaults() -> None:
     gateway = FakeLLMGateway()
-    client = TestClient(create_app(FakeLLMGateway(), gateway))
+    client = TestClient(create_app(FakeLLMGateway(), gateway, FakeModelCatalog()))
 
     response = client.post(
         "/langchain",
@@ -72,11 +77,33 @@ def test_langchain_returns_question_and_answer_and_uses_requested_defaults() -> 
 
 def test_langchain_rejects_empty_question() -> None:
     gateway = FakeLLMGateway()
-    client = TestClient(create_app(gateway, gateway))
+    client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
 
     response = client.post("/langchain", json={"question": ""})
 
     assert response.status_code == 422
+
+
+def test_models_returns_sorted_available_model_ids() -> None:
+    client = TestClient(create_app(FakeLLMGateway(), FakeLLMGateway(), FakeModelCatalog()))
+
+    response = client.get("/models")
+
+    assert response.status_code == 200
+    assert response.json() == {"models": ["gpt-4.1-mini", "gpt-4o-mini"]}
+
+
+def test_models_returns_service_unavailable_when_catalog_fails() -> None:
+    class FailedModelCatalog:
+        async def list_models(self) -> list[str]:
+            raise RuntimeError("The LLM provider request failed")
+
+    client = TestClient(create_app(FakeLLMGateway(), FakeLLMGateway(), FailedModelCatalog()))
+
+    response = client.get("/models")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The LLM provider request failed"}
 
 
 @pytest.mark.asyncio
@@ -90,6 +117,41 @@ async def test_missing_litellm_configuration_returns_clear_error(
 
     with pytest.raises(RuntimeError, match="LITELLM_API_KEY is not configured"):
         await gateway.complete(ChatRequest(prompt="Hello"))
+
+
+@pytest.mark.asyncio
+async def test_openai_gateway_lists_sorted_models_from_configured_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeModels:
+        async def list(self) -> object:
+            return type(
+                "ModelList",
+                (),
+                {
+                    "data": [
+                        type("Model", (), {"id": "z-model"})(),
+                        type("Model", (), {"id": "a-model"})(),
+                    ]
+                },
+            )()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, *, api_key: str, base_url: str) -> None:
+            assert api_key == "test-key"
+            assert base_url == "https://litellm.example/v1"
+            self.models = FakeModels()
+
+        async def __aenter__(self) -> "FakeAsyncOpenAI":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr("llm_chatbot_app.adapters.llm_client.openai_llm.AsyncOpenAI", FakeAsyncOpenAI)
+    gateway = OpenAILLMGateway(api_key="test-key", proxy_root="https://litellm.example/v1")
+
+    assert await gateway.list_models() == ["a-model", "z-model"]
 
 
 def test_gateway_loads_litellm_configuration_from_dotenv(
