@@ -204,6 +204,8 @@ button { color: inherit; }
 .settings-heading { display: flex; align-self: center; justify-content: space-between; gap: 8px; }
 .settings-heading div { display: grid; gap: 5px; }
 .settings-heading strong { font-size: 10px; }
+.stream-toggle { padding: 6px 9px; border: 1px solid #e9e8e3; border-radius: 7px; color: #8c8982; background: #fff; cursor: pointer; font-size: 9px; }
+.stream-toggle:hover, .stream-toggle.stream-active { border-color: #d7d0eb; color: #6e5daf; background: #f1eef9; }
 .settings-heading span, .setting-field > span, .setting-hint { color: #96938b; font-size: 9px; }
 .setting-field { display: grid; min-width: 0; gap: 8px; }
 .setting-field > span { display: flex; justify-content: space-between; }

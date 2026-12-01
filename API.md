@@ -15,6 +15,7 @@ Returns:
 `GET /models`
 
 Returns the model identifiers available from the configured LLM provider, sorted alphabetically.
+The response excludes `gpt-image-2`, `gpt-realtime-1.5`, and `text-embedding-3-small`.
 
 ### Successful Response
 
@@ -65,6 +66,14 @@ Invalid fields return HTTP `422 Unprocessable Entity` with FastAPI/Pydantic vali
 ### Provider Configuration Error
 
 Missing `LITELLM_API_KEY` or `LITELLM_BASE_URL`, or a provider request failure, returns HTTP `503 Service Unavailable`.
+
+## Streaming Chat Completion
+
+`POST /chat/stream`
+
+Accepts the same JSON request and parameters as `POST /chat`, and returns generated text incrementally as `text/plain`. The response body contains plain text deltas; concatenate them to reconstruct the complete answer. The current `/chat` endpoint remains non-streaming.
+
+Provider/configuration errors detected before the first text delta return HTTP `503 Service Unavailable`. If a provider fails after streaming has started, the connection is interrupted and the client should preserve any text already received and report the stream failure.
 
 ## LangChain Question
 

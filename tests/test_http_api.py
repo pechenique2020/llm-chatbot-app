@@ -22,6 +22,13 @@ class FakeLLMGateway:
         return "A text response"
 
 
+class FakeStreamingLLMGateway(FakeLLMGateway):
+    async def stream(self, request: ChatRequest):
+        self.request = request
+        yield "A streamed "
+        yield "response"
+
+
 def test_chat_returns_plain_text_and_passes_parameters() -> None:
     gateway = FakeLLMGateway()
     client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
@@ -44,6 +51,51 @@ def test_chat_returns_plain_text_and_passes_parameters() -> None:
     assert gateway.request.model == "test-model"
     assert gateway.request.max_completion_tokens == 25
     assert gateway.request.temperature == 0.4
+
+
+def test_chat_stream_returns_text_deltas_and_passes_parameters() -> None:
+    streaming_gateway = FakeStreamingLLMGateway()
+    client = TestClient(
+        create_app(
+            FakeLLMGateway(),
+            FakeLLMGateway(),
+            FakeModelCatalog(),
+            streaming_gateway=streaming_gateway,
+        )
+    )
+
+    response = client.post(
+        "/chat/stream",
+        json={
+            "prompt": "Explain streaming",
+            "model": "test-model",
+            "max_completion_tokens": 25,
+            "temperature": 0.4,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.text == "A streamed response"
+    assert streaming_gateway.request == ChatRequest(
+        prompt="Explain streaming",
+        model="test-model",
+        max_completion_tokens=25,
+        temperature=0.4,
+    )
+
+
+def test_chat_stream_returns_service_unavailable_without_streaming_support() -> None:
+    client = TestClient(create_app(FakeLLMGateway(), FakeLLMGateway(), FakeModelCatalog()))
+
+    response = client.post(
+        "/chat/stream",
+        json={"prompt": "Hello", "model": "test-model"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Streaming is not supported by this LLM provider"}
 
 
 def test_chat_rejects_invalid_temperature() -> None:
@@ -91,6 +143,27 @@ def test_models_returns_sorted_available_model_ids() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"models": ["gpt-4.1-mini", "gpt-4o-mini"]}
+
+
+def test_models_excludes_configured_model_ids() -> None:
+    class ModelCatalogWithExcludedModels:
+        async def list_models(self) -> list[str]:
+            return [
+                "gpt-image-2",
+                "gpt-4o-mini",
+                "text-embedding-3-small",
+                "gpt-realtime-1.5",
+                "gpt-4.1-mini",
+            ]
+
+    client = TestClient(
+        create_app(FakeLLMGateway(), FakeLLMGateway(), ModelCatalogWithExcludedModels())
+    )
+
+    response = client.get("/models")
+
+    assert response.status_code == 200
+    assert response.json() == {"models": ["gpt-4o-mini", "gpt-4.1-mini"]}
 
 
 def test_models_returns_service_unavailable_when_catalog_fails() -> None:
@@ -152,6 +225,63 @@ async def test_openai_gateway_lists_sorted_models_from_configured_provider(
     gateway = OpenAILLMGateway(api_key="test-key", proxy_root="https://litellm.example/v1")
 
     assert await gateway.list_models() == ["a-model", "z-model"]
+
+
+@pytest.mark.asyncio
+async def test_openai_gateway_streams_text_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResponseStream:
+        async def __aenter__(self) -> "FakeResponseStream":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        def __aiter__(self):
+            async def events():
+                yield type("Event", (), {"type": "response.output_text.delta", "delta": "Hello "})()
+                yield type("Event", (), {"type": "response.output_text.delta", "delta": "world"})()
+                yield type("Event", (), {"type": "response.completed"})()
+
+            return events()
+
+    class FakeResponses:
+        def stream(self, **kwargs: object) -> FakeResponseStream:
+            assert kwargs == {
+                "model": "test-model",
+                "instructions": "You are a helpful assistant. Please provide a response to the user's prompt.",
+                "input": "Hello",
+                "max_output_tokens": 42,
+                "temperature": 0.5,
+            }
+            return FakeResponseStream()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, *, api_key: str, base_url: str) -> None:
+            assert api_key == "test-key"
+            assert base_url == "https://litellm.example/v1"
+            self.responses = FakeResponses()
+
+        async def __aenter__(self) -> "FakeAsyncOpenAI":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr("llm_chatbot_app.adapters.llm_client.openai_llm.AsyncOpenAI", FakeAsyncOpenAI)
+    gateway = OpenAILLMGateway(api_key="test-key", proxy_root="https://litellm.example/v1")
+    chunks = [
+        chunk
+        async for chunk in gateway.stream(
+            ChatRequest(
+                prompt="Hello",
+                model="test-model",
+                max_completion_tokens=42,
+                temperature=0.5,
+            )
+        )
+    ]
+
+    assert chunks == ["Hello ", "world"]
 
 
 def test_gateway_loads_litellm_configuration_from_dotenv(

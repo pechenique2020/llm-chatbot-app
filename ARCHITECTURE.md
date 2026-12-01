@@ -21,6 +21,9 @@ LLMGateway port       ModelCatalog port
     |                         |
     v                         v
 LLM adapters            OpenAI adapter
+    ^
+    |
+StreamingLLMGateway port
 ```
 
 ## Layers
@@ -35,12 +38,12 @@ LLM adapters            OpenAI adapter
 
 ### Ports
 
-`domain/ports/llm_gateway.py` defines the contract required by the chat application: accepting a `ChatRequest` and producing text. `domain/ports/model_catalog.py` defines the model-listing contract.
+`domain/ports/llm_gateway.py` defines the contract required by the chat application: accepting a `ChatRequest` and producing text. Its `StreamingLLMGateway` contract streams text deltas. `domain/ports/model_catalog.py` defines the model-listing contract.
 
 ### Adapters
 
-- `adapters/api/http_api.py` translates `/chat` and `/langchain` requests into domain requests, serves `/models`, and formats each endpoint's response.
-- `adapters/llm_client/openai_llm.py` implements the LLM and model-catalog ports with `AsyncOpenAI`.
+- `adapters/api/http_api.py` translates `/chat`, `/chat/stream`, and `/langchain` requests into domain requests, serves `/models`, and formats each endpoint's response.
+- `adapters/llm_client/openai_llm.py` implements the LLM, streaming, and model-catalog ports with `AsyncOpenAI`.
 - `adapters/llm_client/langchain_llm.py` implements the same port with LangChain's `ChatPromptTemplate` and `ChatOpenAI`.
 
 ## Dependency Direction
@@ -57,3 +60,5 @@ Outer adapters depend on ports and domain/application types. The domain and appl
 6. FastAPI returns the response as plain text for `/chat` or as a question-and-answer JSON object for `/langchain`.
 
 The `/models` flow invokes `ListAvailableModels`, which uses the injected `ModelCatalog` port; the OpenAI adapter calls the provider's model-list API and returns sorted identifiers.
+
+The `/chat/stream` flow invokes `StreamChatbot`, which forwards text deltas from the `StreamingLLMGateway` port to the HTTP response as they arrive.

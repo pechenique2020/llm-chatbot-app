@@ -73,7 +73,8 @@ function App() {
   const [modelsError, setModelsError] = useState("");
   const [chatTemperature, setChatTemperature] = useState(1);
   const [langchainTemperature, setLangchainTemperature] = useState(0.7);
-  const [maxTokens, setMaxTokens] = useState(100000);
+  const [maxTokens, setMaxTokens] = useState(1000);
+  const [streamMode, setStreamMode] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -82,6 +83,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const conversationRef = useRef(null);
   const inputRef = useRef(null);
+  const streamingMessageId = useRef(0);
   const model = mode === "chat" ? chatModel : langchainModel;
   const setModel = mode === "chat" ? setChatModel : setLangchainModel;
   const temperature = mode === "chat" ? chatTemperature : langchainTemperature;
@@ -146,9 +148,13 @@ function App() {
     setError("");
     setMessages((current) => [...current, { role: "user", text: prompt }]);
     setIsLoading(true);
+    const shouldStream = mode === "chat" && streamMode;
 
     try {
-      const endpoint = mode === "chat" ? "/chat" : "/langchain";
+      const endpoint =
+        mode === "chat"
+          ? shouldStream ? "/chat/stream" : "/chat"
+          : "/langchain";
       const payload =
         mode === "chat"
           ? {
@@ -175,12 +181,35 @@ function App() {
         throw new Error(detail);
       }
 
-      const answer =
-        mode === "chat"
-          ? await response.text()
-          : (await response.json()).answer;
+      if (shouldStream) {
+        if (!response.body) throw new Error("The streaming response body is unavailable");
 
-      setMessages((current) => [...current, { role: "assistant", text: answer }]);
+        const assistantId = `stream-${streamingMessageId.current++}`;
+        setMessages((current) => [...current, { id: assistantId, role: "assistant", text: "" }]);
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let answer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          answer += decoder.decode(value, { stream: !done });
+          if (value?.length || done) {
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === assistantId ? { ...message, text: answer } : message,
+              ),
+            );
+          }
+          if (done) break;
+        }
+      } else {
+        const answer =
+          mode === "chat"
+            ? await response.text()
+            : (await response.json()).answer;
+        setMessages((current) => [...current, { role: "assistant", text: answer }]);
+      }
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -311,7 +340,7 @@ function App() {
           ) : (
             <div className="message-list">
               {messages.map((message, index) => (
-                <article className={`message message-${message.role}`} key={`${index}-${message.role}`}>
+                <article className={`message message-${message.role}`} key={message.id ?? `${index}-${message.role}`}>
                   {message.role === "assistant" ? (
                     <div className="assistant-avatar"><Icon name="spark" size={17} /></div>
                   ) : (
@@ -356,6 +385,17 @@ function App() {
                   <strong>Fine-tune your answer</strong>
                   <span>Adjust how Aster responds</span>
                 </div>
+                {mode === "chat" && (
+                  <button
+                    className={`stream-toggle ${streamMode ? "stream-active" : ""}`}
+                    type="button"
+                    onClick={() => setStreamMode(!streamMode)}
+                    aria-pressed={streamMode}
+                    title="Show the response as it is generated"
+                  >
+                    Stream
+                  </button>
+                )}
                 <button
                   className="icon-button"
                   aria-label="Close settings"
