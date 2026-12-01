@@ -158,7 +158,7 @@ async def test_langchain_gateway_uses_prompt_and_model_configuration(
 
     def fake_chat_openai(**kwargs: object) -> object:
         assert kwargs == {
-            "model": "gpt-4.1-mini",
+            "model": "gpt-6-luna",
             "temperature": 0.7,
             "api_key": "test-key",
             "base_url": "https://litellm.example/v1",

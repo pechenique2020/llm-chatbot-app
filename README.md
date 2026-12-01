@@ -39,7 +39,7 @@ curl -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{
     "prompt": "Explain hexagonal architecture in one sentence.",
-    "model": "gpt-4o-mini",
+    "model": "gpt-6-luna",
     "max_completion_tokens": 50,
     "temperature": 0.7
   }'
@@ -52,6 +52,21 @@ The endpoint returns `text/plain`, not a JSON object.
 ```bash
 uv run pytest
 ```
+
+## Frontend
+
+Start the API with `uv run uvicorn main:app --reload`, then start the React UI:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the Vite URL shown in the terminal. The development server proxies `/chat` and `/langchain` to
+`http://127.0.0.1:8000` by default. If the API uses a different address, copy
+`frontend/.env.example` to `frontend/.env` and set `VITE_API_PROXY_TARGET` to
+the API origin.
 
 ## Documentation
 

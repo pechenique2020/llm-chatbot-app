@@ -21,14 +21,14 @@ Content type: `application/json`
 | Field | Type | Required | Default | Constraints |
 |---|---|---:|---|---|
 | `prompt` | string | Yes | - | Must not be empty |
-| `model` | string | No | `gpt-4o-mini` | Must not be empty |
+| `model` | string | No | `gpt-6-luna` | Must not be empty |
 | `max_completion_tokens` | integer | No | `5` | Greater than or equal to 1 |
 | `temperature` | number | No | `1.0` | Between 0.0 and 2.0 |
 
 ```json
 {
   "prompt": "Explain ports and adapters.",
-  "model": "gpt-4o-mini",
+  "model": "gpt-6-luna",
   "max_completion_tokens": 50,
   "temperature": 0.7
 }
