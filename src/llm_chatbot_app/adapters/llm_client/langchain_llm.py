@@ -7,7 +7,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from openai import OpenAIError
 
-from llm_chatbot_app.domain.model.chat import ChatRequest
+from llm_chatbot_app.domain.model.chat import ChatRequest, ChatResponse, LangChainChatRequest
+
+QUESTION_TEMPLATE = ("human", "Answer this math question: {question}")
 
 
 class LangChainLLMGateway:
@@ -16,19 +18,22 @@ class LangChainLLMGateway:
         self._api_key = os.getenv("LITELLM_API_KEY")
         self._base_url = os.getenv("LITELLM_BASE_URL")
 
-    async def complete(self, request: ChatRequest) -> str:
+    async def complete(self, request: ChatRequest) -> ChatResponse:
         if not self._api_key:
             raise RuntimeError("LITELLM_API_KEY is not configured")
         if not self._base_url:
             raise RuntimeError("LITELLM_BASE_URL is not configured")
         
 
+        if not isinstance(request, LangChainChatRequest):
+            raise RuntimeError("LangChain prompt parameters are required")
+
         prompt = ChatPromptTemplate.from_messages(
             [
-                ("system", "You are a calculator that responds with math."),
-                ("human", "Answer this math question: What is two plus two?"),
-                ("ai", "2+2=4"),
-                ("human", "Answer this math question: {question}")
+                ("system", request.system),
+                ("human", request.human),
+                ("ai", request.ai),
+                QUESTION_TEMPLATE,
             ]
         )
 
@@ -46,4 +51,8 @@ class LangChainLLMGateway:
 
         if not isinstance(response.content, str):
             raise RuntimeError("The LLM returned non-text content")
-        return response.content
+        usage_metadata = response.usage_metadata
+        return ChatResponse(
+            text=response.content,
+            output_tokens=usage_metadata.get("output_tokens") if usage_metadata else None,
+        )

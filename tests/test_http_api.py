@@ -1,3 +1,4 @@
+import base64
 from pathlib import Path
 
 import pytest
@@ -5,7 +6,13 @@ from fastapi.testclient import TestClient
 
 from llm_chatbot_app.adapters.api.http_api import create_app
 from llm_chatbot_app.adapters.llm_client import LangChainLLMGateway, OpenAILLMGateway
-from llm_chatbot_app.domain.model.chat import ChatRequest
+from llm_chatbot_app.domain.model.chat import (
+    ChatRequest,
+    ChatResponse,
+    ChatStreamChunk,
+    LangChainChatRequest,
+)
+from llm_chatbot_app.domain.model.generated_image import GeneratedImage
 
 
 class FakeModelCatalog:
@@ -17,19 +24,40 @@ class FakeLLMGateway:
     def __init__(self) -> None:
         self.request: ChatRequest | None = None
 
-    async def complete(self, request: ChatRequest) -> str:
+    async def complete(self, request: ChatRequest) -> ChatResponse:
         self.request = request
-        return "A text response"
+        return ChatResponse(text="A text response", output_tokens=23, id="resp-current")
 
 
 class FakeStreamingLLMGateway(FakeLLMGateway):
     async def stream(self, request: ChatRequest):
         self.request = request
-        yield "A streamed "
-        yield "response"
+        yield ChatStreamChunk(text="A streamed ")
+        yield ChatStreamChunk(text="response")
+        yield ChatStreamChunk(output_tokens=7, response_id="resp-stream")
 
 
-def test_chat_returns_plain_text_and_passes_parameters() -> None:
+class FakeImageGateway:
+    def __init__(self) -> None:
+        self.request: dict[str, str] | None = None
+
+    async def generate_image(
+        self,
+        *,
+        prompt: str,
+        model: str,
+        size: str,
+        quality: str,
+    ) -> GeneratedImage:
+        self.request = {"prompt": prompt, "model": model, "size": size, "quality": quality}
+        return GeneratedImage(
+            image_bytes=b"\x89PNG\r\n\x1a\nimage-data",
+            output_tokens=47,
+            id="img-current",
+        )
+
+
+def test_chat_returns_text_and_usage_and_passes_parameters() -> None:
     gateway = FakeLLMGateway()
     client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
 
@@ -40,17 +68,78 @@ def test_chat_returns_plain_text_and_passes_parameters() -> None:
             "model": "test-model",
             "max_completion_tokens": 25,
             "temperature": 0.4,
+            "previous_response_id": "resp-previous",
         },
     )
 
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/plain")
-    assert response.text == "A text response"
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {
+        "text": "A text response",
+        "output_tokens": 23,
+        "id": "resp-current",
+    }
     assert gateway.request is not None
     assert gateway.request.prompt == "What is hexagonal architecture?"
     assert gateway.request.model == "test-model"
     assert gateway.request.max_completion_tokens == 25
     assert gateway.request.temperature == 0.4
+    assert gateway.request.previous_response_id == "resp-previous"
+
+
+def test_image_generation_returns_png_and_uses_requested_defaults() -> None:
+    image_gateway = FakeImageGateway()
+    client = TestClient(
+        create_app(
+            FakeLLMGateway(),
+            FakeLLMGateway(),
+            FakeModelCatalog(),
+            image_gateway=image_gateway,
+        )
+    )
+
+    response = client.post("/images/generate", json={"prompt": "A tidy greenhouse"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": "img-current",
+        "output_tokens": 47,
+        "image_base64": base64.b64encode(b"\x89PNG\r\n\x1a\nimage-data").decode("ascii"),
+    }
+    assert image_gateway.request == {
+        "prompt": "A tidy greenhouse",
+        "model": "gpt-image-2",
+        "size": "1024x1024",
+        "quality": "low",
+    }
+
+
+def test_image_generation_validates_size_and_quality() -> None:
+    client = TestClient(
+        create_app(
+            FakeLLMGateway(),
+            FakeLLMGateway(),
+            FakeModelCatalog(),
+            image_gateway=FakeImageGateway(),
+        )
+    )
+
+    response = client.post(
+        "/images/generate",
+        json={"prompt": "A tidy greenhouse", "size": "512x512", "quality": "ultra"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_chat_omits_max_completion_tokens_when_not_provided() -> None:
+    gateway = FakeLLMGateway()
+    client = TestClient(create_app(gateway, gateway, FakeModelCatalog()))
+
+    response = client.post("/chat", json={"prompt": "Hello", "model": "test-model"})
+
+    assert response.status_code == 200
+    assert gateway.request == ChatRequest(prompt="Hello", model="test-model")
 
 
 def test_chat_stream_returns_text_deltas_and_passes_parameters() -> None:
@@ -75,15 +164,35 @@ def test_chat_stream_returns_text_deltas_and_passes_parameters() -> None:
     )
 
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
-    assert response.text == "A streamed response"
+    assert 'event: delta\ndata: {"text": "A streamed "}' in response.text
+    assert 'event: delta\ndata: {"text": "response"}' in response.text
+    assert 'event: usage\ndata: {"output_tokens": 7}' in response.text
+    assert 'event: response\ndata: {"id": "resp-stream"}' in response.text
     assert streaming_gateway.request == ChatRequest(
         prompt="Explain streaming",
         model="test-model",
         max_completion_tokens=25,
         temperature=0.4,
     )
+
+
+def test_chat_stream_omits_max_completion_tokens_when_not_provided() -> None:
+    streaming_gateway = FakeStreamingLLMGateway()
+    client = TestClient(
+        create_app(
+            FakeLLMGateway(),
+            FakeLLMGateway(),
+            FakeModelCatalog(),
+            streaming_gateway=streaming_gateway,
+        )
+    )
+
+    response = client.post("/chat/stream", json={"prompt": "Hello", "model": "test-model"})
+
+    assert response.status_code == 200
+    assert streaming_gateway.request == ChatRequest(prompt="Hello", model="test-model")
 
 
 def test_chat_stream_returns_service_unavailable_without_streaming_support() -> None:
@@ -113,18 +222,33 @@ def test_langchain_returns_question_and_answer_and_uses_requested_defaults() -> 
 
     response = client.post(
         "/langchain",
-        json={"question": "What is hexagonal architecture?"},
+        json={
+            "prompt": "What is hexagonal architecture?",
+            "model": "gpt-4.1-mini",
+            "system": "Follow my system prompt.",
+            "human": "What is 2 + 2?",
+            "ai": "4",
+        },
     )
 
     assert response.status_code == 200
     assert response.json() == {
         "question": "What is hexagonal architecture?",
         "answer": "A text response",
+        "output_tokens": 23,
     }
     assert gateway.request is not None
     assert gateway.request.prompt == "What is hexagonal architecture?"
     assert gateway.request.model == "gpt-4.1-mini"
     assert gateway.request.temperature == 0.7
+    assert gateway.request == LangChainChatRequest(
+        prompt="What is hexagonal architecture?",
+        model="gpt-4.1-mini",
+        temperature=0.7,
+        system="Follow my system prompt.",
+        human="What is 2 + 2?",
+        ai="4",
+    )
 
 
 def test_langchain_rejects_empty_question() -> None:
@@ -240,7 +364,9 @@ async def test_openai_gateway_streams_text_deltas(monkeypatch: pytest.MonkeyPatc
             async def events():
                 yield type("Event", (), {"type": "response.output_text.delta", "delta": "Hello "})()
                 yield type("Event", (), {"type": "response.output_text.delta", "delta": "world"})()
-                yield type("Event", (), {"type": "response.completed"})()
+                usage = type("Usage", (), {"output_tokens": 9})()
+                response = type("Response", (), {"usage": usage, "id": "resp-stream"})()
+                yield type("Event", (), {"type": "response.completed", "response": response})()
 
             return events()
 
@@ -251,6 +377,7 @@ async def test_openai_gateway_streams_text_deltas(monkeypatch: pytest.MonkeyPatc
                 "instructions": "You are a helpful assistant. Please provide a response to the user's prompt.",
                 "input": "Hello",
                 "max_output_tokens": 42,
+                "previous_response_id": "resp-previous",
                 "temperature": 0.5,
             }
             return FakeResponseStream()
@@ -277,11 +404,69 @@ async def test_openai_gateway_streams_text_deltas(monkeypatch: pytest.MonkeyPatc
                 model="test-model",
                 max_completion_tokens=42,
                 temperature=0.5,
+                previous_response_id="resp-previous",
             )
         )
     ]
 
-    assert chunks == ["Hello ", "world"]
+    assert chunks == [
+        ChatStreamChunk(text="Hello "),
+        ChatStreamChunk(text="world"),
+        ChatStreamChunk(output_tokens=9, response_id="resp-stream"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openai_gateway_generates_and_decodes_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    image_bytes = b"\x89PNG\r\n\x1a\nimage-data"
+
+    class FakeImages:
+        async def generate(self, **kwargs: str) -> object:
+            assert kwargs == {
+                "model": "gpt-image-2",
+                "prompt": "A tidy greenhouse",
+                "size": "1024x1024",
+                "quality": "low",
+            }
+            image = type(
+                "ImageData",
+                (),
+                {"b64_json": base64.b64encode(image_bytes).decode()},
+            )()
+            usage = type("Usage", (), {"output_tokens": 53})()
+            return type(
+                "ImageResponse",
+                (),
+                {"data": [image], "usage": usage, "id": "img-provider"},
+            )()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, *, api_key: str, base_url: str) -> None:
+            assert api_key == "test-key"
+            assert base_url == "https://litellm.example/v1"
+            self.images = FakeImages()
+
+        async def __aenter__(self) -> "FakeAsyncOpenAI":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr("llm_chatbot_app.adapters.llm_client.openai_llm.AsyncOpenAI", FakeAsyncOpenAI)
+    gateway = OpenAILLMGateway(api_key="test-key", proxy_root="https://litellm.example/v1")
+
+    generated_image = await gateway.generate_image(
+        prompt="A tidy greenhouse",
+        model="gpt-image-2",
+        size="1024x1024",
+        quality="low",
+    )
+
+    assert generated_image == GeneratedImage(
+        image_bytes=image_bytes,
+        output_tokens=53,
+        id="img-provider",
+    )
 
 
 def test_gateway_loads_litellm_configuration_from_dotenv(
@@ -308,8 +493,14 @@ async def test_gateway_uses_async_client_with_configured_litellm(monkeypatch: py
                 "model": "test-model",
                 "instructions": "You are a helpful assistant. Please provide a response to the user's prompt.",
                 "input": "Hello",
+                "previous_response_id": "resp-previous",
             }
-            return type("Response", (), {"output_text": "A text response"})()
+            usage = type("Usage", (), {"output_tokens": 11})()
+            return type(
+                "Response",
+                (),
+                {"output_text": "A text response", "usage": usage, "id": "resp-current"},
+            )()
 
     class FakeAsyncOpenAI:
         def __init__(self, *, api_key: str, base_url: str) -> None:
@@ -326,7 +517,13 @@ async def test_gateway_uses_async_client_with_configured_litellm(monkeypatch: py
     monkeypatch.setattr("llm_chatbot_app.adapters.llm_client.openai_llm.AsyncOpenAI", FakeAsyncOpenAI)
     gateway = OpenAILLMGateway(api_key="test-key", proxy_root="https://litellm.example/v1")
 
-    assert await gateway.complete(ChatRequest(prompt="Hello", model="test-model")) == "A text response"
+    assert await gateway.complete(
+        ChatRequest(
+            prompt="Hello",
+            model="test-model",
+            previous_response_id="resp-previous",
+        )
+    ) == ChatResponse(text="A text response", output_tokens=11, id="resp-current")
 
 
 @pytest.mark.asyncio
@@ -338,19 +535,31 @@ async def test_langchain_gateway_uses_prompt_and_model_configuration(
     class FakeChain:
         async def ainvoke(self, values: dict[str, str]) -> object:
             invocations.append(values)
-            return type("Response", (), {"content": "A clear answer"})()
+            return type(
+                "Response",
+                (),
+                {
+                    "content": "A clear answer",
+                    "usage_metadata": {"output_tokens": 13},
+                },
+            )()
 
     class FakePrompt:
         def __or__(self, llm: object) -> FakeChain:
             return FakeChain()
 
-    def fake_from_template(template: str) -> FakePrompt:
-        assert template == "Answer the following question clearly:\n\n{question}"
+    def fake_from_messages(messages: list[tuple[str, str]]) -> FakePrompt:
+        assert messages == [
+            ("system", "Follow my system prompt."),
+            ("human", "What is 2 + 2?"),
+            ("ai", "4"),
+            ("human", "Answer this math question: {question}"),
+        ]
         return FakePrompt()
 
     def fake_chat_openai(**kwargs: object) -> object:
         assert kwargs == {
-            "model": "gpt-6-luna",
+            "model": "gpt-4.1-mini",
             "temperature": 0.7,
             "api_key": "test-key",
             "base_url": "https://litellm.example/v1",
@@ -358,8 +567,8 @@ async def test_langchain_gateway_uses_prompt_and_model_configuration(
         return object()
 
     monkeypatch.setattr(
-        "llm_chatbot_app.adapters.llm_client.langchain_llm.ChatPromptTemplate.from_template",
-        fake_from_template,
+        "llm_chatbot_app.adapters.llm_client.langchain_llm.ChatPromptTemplate.from_messages",
+        fake_from_messages,
     )
     monkeypatch.setattr(
         "llm_chatbot_app.adapters.llm_client.langchain_llm.ChatOpenAI",
@@ -370,6 +579,13 @@ async def test_langchain_gateway_uses_prompt_and_model_configuration(
     gateway = LangChainLLMGateway()
 
     assert await gateway.complete(
-        ChatRequest(prompt="What is hexagonal architecture?", model="gpt-4.1-mini", temperature=0.7)
-    ) == "A clear answer"
+        LangChainChatRequest(
+            prompt="What is hexagonal architecture?",
+            model="gpt-4.1-mini",
+            temperature=0.7,
+            system="Follow my system prompt.",
+            human="What is 2 + 2?",
+            ai="4",
+        )
+    ) == ChatResponse(text="A clear answer", output_tokens=13)
     assert invocations == [{"question": "What is hexagonal architecture?"}]

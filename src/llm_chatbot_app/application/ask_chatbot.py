@@ -7,5 +7,4 @@ class AskChatbot:
         self._llm_gateway = llm_gateway
 
     async def execute(self, request: ChatRequest) -> ChatResponse:
-        text = await self._llm_gateway.complete(request)
-        return ChatResponse(text=text)
+        return await self._llm_gateway.complete(request)

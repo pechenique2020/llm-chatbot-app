@@ -7,4 +7,5 @@ app = create_app(
     LangChainLLMGateway(),
     openai_gateway,
     streaming_gateway=openai_gateway,
+    image_gateway=openai_gateway,
 )

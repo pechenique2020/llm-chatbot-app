@@ -39,24 +39,30 @@ Content type: `application/json`
 |---|---|---:|---|---|
 | `prompt` | string | Yes | - | Must not be empty |
 | `model` | string | No | `gpt-6-luna` | Must not be empty |
-| `max_completion_tokens` | integer | No | `5` | Greater than or equal to 1 |
+| `max_completion_tokens` | integer | No | None (enter a number) | Greater than or equal to 1 when provided |
 | `temperature` | number | No | `1.0` | Between 0.0 and 2.0 |
+| `previous_response_id` | string | No | None | ID returned by the previous Chat response |
 
 ```json
 {
   "prompt": "Explain ports and adapters.",
   "model": "gpt-6-luna",
   "max_completion_tokens": 50,
-  "temperature": 0.7
+  "temperature": 0.7,
+  "previous_response_id": "resp_previous"
 }
 ```
 
 ### Successful Response
 
-Content type: `text/plain`
+Content type: `application/json`
 
-```text
-Ports and adapters separate an application's core from external technologies.
+```json
+{
+  "text": "Ports and adapters separate an application's core from external technologies.",
+  "output_tokens": 42,
+  "id": "resp_current"
+}
 ```
 
 ### Validation Error
@@ -71,7 +77,18 @@ Missing `LITELLM_API_KEY` or `LITELLM_BASE_URL`, or a provider request failure, 
 
 `POST /chat/stream`
 
-Accepts the same JSON request and parameters as `POST /chat`, and returns generated text incrementally as `text/plain`. The response body contains plain text deltas; concatenate them to reconstruct the complete answer. The current `/chat` endpoint remains non-streaming.
+Accepts the same JSON request and parameters as `POST /chat`, and returns server-sent events as `text/event-stream`. `delta` events contain text fragments; concatenate them to reconstruct the answer. A final `usage` event contains the generated output token count in `output_tokens`, and a `response` event contains the ID to send as `previous_response_id` on the next Chat request.
+
+```text
+event: delta
+data: {"text": "Ports and adapters "}
+
+event: usage
+data: {"output_tokens": 42}
+
+event: response
+data: {"id": "resp_current"}
+```
 
 Provider/configuration errors detected before the first text delta return HTTP `503 Service Unavailable`. If a provider fails after streaming has started, the connection is interrupted and the client should preserve any text already received and report the stream failure.
 
@@ -79,13 +96,16 @@ Provider/configuration errors detected before the first text delta return HTTP `
 
 `POST /langchain`
 
-Accepts a non-empty `question` and returns a JSON object with the original question and the LangChain-generated answer. It uses `gpt-4.1-mini` with temperature `0.7`, and the same LiteLLM environment configuration as `/chat`.
+Accepts a non-empty `prompt` and returns a JSON object with the original prompt and the LangChain-generated answer. It uses `gpt-4.1-mini` with temperature `0.7`, and the same LiteLLM environment configuration as `/chat`. The `system`, `human`, and `ai` fields customize the example messages preceding the fixed backend question template.
 
 ### Request
 
 ```json
 {
-  "question": "Explain ports and adapters."
+  "prompt": "Explain ports and adapters.",
+  "system": "You are a calculator that responds with math.",
+  "human": "Answer this math question: What is two plus two?",
+  "ai": "2+2=4"
 }
 ```
 
@@ -94,7 +114,46 @@ Accepts a non-empty `question` and returns a JSON object with the original quest
 ```json
 {
   "question": "Explain ports and adapters.",
-  "answer": "Ports and adapters separate an application's core from external technologies."
+  "answer": "Ports and adapters separate an application's core from external technologies.",
+  "output_tokens": 42
+}
+```
+
+Missing provider configuration or a provider request failure returns HTTP `503 Service Unavailable`.
+
+## Image Generation
+
+`POST /images/generate`
+
+Generates an image with `gpt-image-2` and returns its provider ID, output-token usage, and base64-encoded PNG.
+
+### Request
+
+| Field | Type | Required | Default | Constraints |
+|---|---|---:|---|---|
+| `prompt` | string | Yes | - | Must not be empty |
+| `model` | string | No | `gpt-image-2` | Only `gpt-image-2` is supported |
+| `size` | string | No | `1024x1024` | `1024x1024`, `1536x1024`, or `1024x1536` |
+| `quality` | string | No | `low` | `low`, `medium`, `high`, or `auto` |
+
+### Example
+
+```json
+{
+  "prompt": "A clean, friendly flat illustration of a chicken coop sensor dashboard, blue and green palette, no text",
+  "model": "gpt-image-2",
+  "size": "1024x1024",
+  "quality": "low"
+}
+```
+
+### Successful Response
+
+```json
+{
+  "id": "img_current",
+  "output_tokens": 314,
+  "image_base64": "iVBORw0KGgo..."
 }
 ```
 

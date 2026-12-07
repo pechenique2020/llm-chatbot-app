@@ -1,4 +1,4 @@
-from llm_chatbot_app.domain.ports.model_catalog import ModelCatalog
+from llm_chatbot_app.domain.model.model_catalog import ModelCatalog
 
 
 class ListAvailableModels:
